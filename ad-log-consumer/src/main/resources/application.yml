@@ -16,3 +16,12 @@ spring:
 adwhale:
   log:
     dir: ./logs   # 실행 위치 기준 상대경로. 실제 절대경로는 앱 시작 시 로그로 출력됨
+  # 데이터 레이크(S3) 저장 — ad-lake-writer 그룹
+  lake:
+    endpoint: http://localhost:8333     # 로컬 S3(SeaweedFS). 진짜 AWS S3면 빈 값("")으로 → AWS 기본 주소 사용
+    region: us-east-1
+    bucket: adwhale-lake
+    prefix: raw/events                  # s3://adwhale-lake/raw/events/event_type=.../dt=.../hour=.../part-*.json
+    access-key: ${S3_ACCESS_KEY:adwhale}
+    secret-key: ${S3_SECRET_KEY:adwhale-secret}
+
