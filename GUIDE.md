@@ -88,6 +88,8 @@ SDK(flow.sh)              │                                                   
 | `adwhale-kafka-ui` | http://localhost:8989 | 토픽 메시지, Consumer 그룹 lag 확인 |
 | `adwhale-kafka-init` | - | 토픽 생성 후 종료되는 게 정상 (Exited 0) |
 | `adwhale-mysql` | localhost:3306 | `adwhale` / `adwhale`, DB `adwhale`. 스키마: Flyway `ad-db-migration/.../db/migration/V*.sql` |
+| `adwhale-seaweedfs` | http://localhost:8888 (파일 보기), :8333 (S3 API) | 로컬 S3. 키 `adwhale` / `adwhale-secret`, 버킷 `adwhale-lake` |
+| `adwhale-trino` | http://localhost:8085 | SQL 엔진. 카탈로그 `lake`(S3 파일), `mysql`. 설정: `trino/catalog/` |
 
 ---
 
@@ -151,7 +153,7 @@ SDK(flow.sh)              │                                                   
 
 1. **5-3 검증 & 커밋** — `dev.sh up` → `dev.sh test` → `mysql/stats.sql`에서 1번(집계)과 2번(원본 계산) 숫자 일치 확인
 2. **5-4 대시보드 통계 API** — `GET /v1/stats/...` 로 `ad_stats_hourly` 조회 (+ 필요하면 Redis 캐시)
-3. **6단계 Presto** — MinIO(로컬 S3)에 원본을 파일로 쌓고 Presto로 대량 집계 → 결과를 MySQL로
+3. **6단계 Trino** — 로컬 S3(SeaweedFS)에 원본을 파일로 쌓고 Trino로 대량 집계 → 결과를 MySQL로
 4. 정리 거리
    - GitHub 원격 주소에 토큰이 남아 있으면 제거: `git remote set-url origin https://github.com/junhojohn/adwhale-ad-platform.git` (토큰은 GitHub에서 폐기)
    - 구조도 그림에 `adwhale-lb`, `adwhale-mysql`, `ad-batch` 추가

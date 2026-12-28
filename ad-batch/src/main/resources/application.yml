@@ -18,3 +18,8 @@ adwhale:
     interval: PT5M        # 5분마다 (ISO-8601 기간 표기: PT5M = 5분, PT30S = 30초)
     initial-delay: PT5S   # 시작 5초 뒤 첫 실행
     lookback-hours: 2     # 최근 몇 시간을 다시 계산할지. 과거 데이터 재집계: --adwhale.batch.lookback-hours=168
+    # 집계 원본: lake = S3 원본 파일을 Trino로 집계 (6-4~) / mysql = 기존 ad_event 테이블 (전환 전 방식, 되돌리기용)
+    source: lake
+  trino:
+    url: jdbc:trino://localhost:8085
+    user: ad-batch        # Trino는 기본 설정에서 비밀번호 없이 사용자 이름만 받음 (Trino UI의 쿼리 목록에 이 이름으로 보임)

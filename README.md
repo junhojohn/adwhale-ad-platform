@@ -32,6 +32,10 @@ Dashboard ──▶ API 서버 ──▶ Redis(캐시) ──miss──▶ Prest
 - [x] 5-4a. 노필(10%, 204) + `placement_stats_hourly`(V2) + 지면별 집계 → 필레이트
 - [x] 5-4b. `ad-dashboard-api`(:8090) 통계 API 4개 (스펙: `docs/dashboard-spec.md`)
 - [x] 5-6. 대시보드 화면 http://localhost:8090 (HTML 1장 + Chart.js)
+- [x] 6-1. 로컬 S3(SeaweedFS) + Trino 띄우기, 샘플 파일을 SQL로 조회
+- [x] 6-2. ad-log-consumer에 레이크 저장(`ad-lake-writer`) → S3 JSON 파일 (serverTs 기준 파티션)
+- [x] 6-3. 레이크 vs `ad_event` 비교 (Trino 페더레이션) — 6-4 전환 전 검증
+- [x] 6-4. ad-batch 집계 원본 전환: MySQL ad_event → 레이크(Trino) (`adwhale.batch.source`)
 - [ ] 5. Redis
 - [ ] 6. 집계 / Presto / 대시보드
 
@@ -370,4 +374,88 @@ http://localhost:8090      ← ad-dashboard-api가 화면(static/index.html)과 
 - Chart.js를 CDN에서 불러오므로 인터넷 연결 필요
 - 다크 모드: Mac 시스템 설정을 따라감
 - 화면만 고쳤을 때: `./scripts/dev.sh restart` (static 파일도 jar에 포함되므로 다시 빌드)
+
+## 6단계: 데이터 레이크 (로컬 S3 + Trino) — ad_event를 파일 저장소로 대체
+
+```
+목표:  Kafka ─▶ ad-log-consumer ─▶ S3(로컬: SeaweedFS) 원본 파일 ─▶ Trino 집계 ─▶ MySQL ad_stats_hourly ─▶ 대시보드
+       (ad_event 테이블과 ad-db-writer는 마지막에 제거)
+```
+
+| 세부 단계 | 내용 |
+|---|---|
+| 6-1 | 로컬 S3(SeaweedFS) + Trino 띄우기, 샘플 파일을 SQL로 조회 |
+| 6-2 | ad-log-consumer에 레이크 저장(`ad-lake-writer` 그룹) 추가 → S3에 JSON 파일 |
+| 6-3 | 레이크 vs `ad_event` 건수 비교 (Trino에서 한 쿼리로) |
+| **6-4** | ad-batch가 집계 원본을 MySQL `ad_event` → Trino(레이크)로 전환 ← 지금 |
+| 6-5 | `ad_event` / `ad-db-writer` 제거 (Flyway V3) — "넓혔다 좁히기"의 좁히기 |
+
+### 6-1단계
+
+```bash
+docker compose up -d            # seaweedfs, s3-init(버킷 생성), trino 추가됨 (trino는 뜨는 데 30초 정도)
+docker compose ps trino         # (healthy) 확인
+./scripts/lake-test.sh          # 샘플 업로드 → 테이블 정의 → SQL 조회 → MySQL과 비교
+```
+
+| 주소 | 용도 |
+|---|---|
+| http://localhost:8888/buckets/adwhale-lake/ | SeaweedFS Filer UI — 버킷 안 파일 보기 |
+| localhost:8333 | S3 API (키 `adwhale` / `adwhale-secret`, path-style) |
+| http://localhost:8085 | Trino UI — 실행 중/완료된 쿼리 보기 (아무 이름으로 로그인) |
+| `docker exec -it adwhale-trino trino` | Trino SQL 콘솔 (`SHOW CATALOGS;`, `SELECT * FROM lake.ads.raw_events LIMIT 5;`) |
+
+### 6-2단계: Kafka → S3 (ad-lake-writer)
+
+```
+                 ┌─ ad-log-writer  ─▶ 로컬 로그 파일 (DLQ 담당)
+ad-* 토픽 ───────┼─ ad-db-writer   ─▶ MySQL ad_event        (6-5에서 제거 예정)
+                 └─ ad-lake-writer ─▶ S3 raw/events/event_type=*/dt=*/hour=*/part-*.json   ← 신규
+```
+
+```bash
+./scripts/dev.sh restart          # ad-log-consumer 새 코드 (ad-lake-writer는 새 그룹 → Kafka 7일치부터 적재)
+./scripts/flow.sh 20
+./scripts/lake-check.sh           # S3 파일 목록 → 파티션 등록 → 시간대별 건수
+```
+
+- 파일은 최대 10초 단위로 모아서 업로드 (작은 파일 문제 완화)
+- 파티션(dt, hour)은 이벤트의 `serverTs` 기준 → 늦게 처리해도 원래 시간대 폴더로
+
+### 6-3단계: 레이크 vs ad_event 비교 (전환 전 검증)
+
+원본 저장소를 바꾸기 전에 **새 저장소(레이크)가 기존(ad_event)과 같은 데이터를 갖고 있는지** 먼저 확인한다.
+실무에서 저장소를 이전할 때 거치는 단계 (두 군데에 같이 쓰면서 비교 → 같으면 전환 → 옛 것 제거).
+
+```bash
+./scripts/flow.sh 20
+sleep 15                          # 레이크는 최대 10초씩 모아서 업로드
+./scripts/lake-compare.sh         # [1] 날짜별 [2] 오늘 시간대별 [3] 한쪽에만 있는 eventId
+```
+
+- SQL: `trino/sql/02-compare-lake-mysql.sql` — `lake.ads.raw_events`(S3 파일)와 `mysql.adwhale.ad_event`를 **한 쿼리에서 조인**
+- 비교 기준은 `count(DISTINCT eventid)` (레이크 파일엔 중복 줄이 있을 수 있음)
+- 통과 기준: Kafka 보관 기간(7일) 안의 날짜가 모두 `OK` → 6-4(집계 원본 전환) 진행
+
+### 6-4단계: 집계 원본 전환 (ad_event → 레이크)
+
+```
+전:  ad-batch ── INSERT … SELECT (MySQL 안에서) ──────────────────────▶ ad_stats_hourly
+후:  ad-batch ── Trino: S3 파일 집계(DISTINCT eventid) ── MySQL에 덮어쓰기 ─▶ ad_stats_hourly / placement_stats_hourly
+```
+
+```bash
+# 6-1 샘플 파일 정리 (집계에 섞이지 않게)
+docker run --rm --network adwhale_default -e AWS_ACCESS_KEY_ID=adwhale -e AWS_SECRET_ACCESS_KEY=adwhale-secret \
+  -e AWS_DEFAULT_REGION=us-east-1 amazon/aws-cli --endpoint-url http://seaweedfs:8333 \
+  s3 rm --recursive s3://adwhale-lake/raw/events/ --exclude "*" --include "*/sample.json"
+
+./scripts/dev.sh restart            # ad-batch 로그: "시간별 집계 완료[lake]", "레이크 집계: Trino 조회 …ms"
+./scripts/flow.sh 20 && sleep 45    # 레이크 업로드(≤10초) + 배치 주기(30초)
+docker exec -i adwhale-mysql mysql -uadwhale -padwhale -t adwhale < mysql/stats.sql   # [1] 집계(레이크 기반) = [2] ad_event 직접 계산 이면 OK
+```
+
+- 되돌리기: `adwhale.batch.source: mysql` (설정 한 줄) → 문제가 생기면 즉시 예전 방식으로 복귀 가능 (전환 기간의 안전장치)
+- 과거 구간 재집계: `--adwhale.batch.lookback-hours=168` (레이크에 있는 7일치)
+- Trino UI(http://localhost:8085)에서 사용자 `ad-batch`의 쿼리가 30초마다 보임
 

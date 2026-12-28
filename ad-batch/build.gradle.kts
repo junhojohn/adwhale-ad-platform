@@ -11,6 +11,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter")         // 스케줄러(@Scheduled) 포함 기본 스타터
     implementation("org.springframework.boot:spring-boot-starter-jdbc")    // JdbcTemplate + HikariCP
     runtimeOnly("com.mysql:mysql-connector-j")
+    runtimeOnly("io.trino:trino-jdbc:476")                                 // Trino JDBC 드라이버 (서버 버전과 맞춤)
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

@@ -86,11 +86,18 @@ public class HourlyStatsJob {
             "SELECT COUNT(*) FROM placement_stats_hourly WHERE stat_hour >= ?";
 
     private final JdbcTemplate jdbc;
+    private final LakeStatsAggregator lakeAggregator;
     private final int lookbackHours;
+    private final String source;
 
-    public HourlyStatsJob(JdbcTemplate jdbc, @Value("${adwhale.batch.lookback-hours:2}") int lookbackHours) {
+    public HourlyStatsJob(JdbcTemplate jdbc,
+                          LakeStatsAggregator lakeAggregator,
+                          @Value("${adwhale.batch.lookback-hours:2}") int lookbackHours,
+                          @Value("${adwhale.batch.source:lake}") String source) {
         this.jdbc = jdbc;
+        this.lakeAggregator = lakeAggregator;
         this.lookbackHours = lookbackHours;
+        this.source = source;
     }
 
     /**
@@ -105,12 +112,18 @@ public class HourlyStatsJob {
         long start = System.currentTimeMillis();
 
         try {
-            jdbc.update(UPSERT_SQL, from);
-            jdbc.update(PLACEMENT_UPSERT_SQL, from);
+            if ("lake".equals(source)) {
+                // 6-4: S3 원본 파일 → Trino 집계 → MySQL 집계 테이블에 덮어쓰기
+                lakeAggregator.aggregate(from);
+            } else {
+                // 전환 전 방식: MySQL ad_event → 같은 DB 안에서 INSERT ... SELECT
+                jdbc.update(UPSERT_SQL, from);
+                jdbc.update(PLACEMENT_UPSERT_SQL, from);
+            }
             Integer rows = jdbc.queryForObject(COUNT_SQL, Integer.class, from);
             Integer placementRows = jdbc.queryForObject(PLACEMENT_COUNT_SQL, Integer.class, from);
-            log.info("시간별 집계 완료: {} 부터 / 광고별 {}행, 지면별 {}행 / {}ms",
-                    from, rows, placementRows, System.currentTimeMillis() - start);
+            log.info("시간별 집계 완료[{}]: {} 부터 / 광고별 {}행, 지면별 {}행 / {}ms",
+                    source, from, rows, placementRows, System.currentTimeMillis() - start);
         } catch (Exception e) {
             // 실패해도 다음 주기에 같은 구간을 다시 계산하므로 데이터가 틀어지지 않음
             log.error("시간별 집계 실패 ({} 부터): {}", from, e.getMessage());
